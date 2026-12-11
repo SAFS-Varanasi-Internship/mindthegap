@@ -1,0 +1,33 @@
+# Plot-only evaluation of the region-by-region GLOBAL model: pull it from the bucket
+# and save per-strip observed-vs-gapfilled graphs. Inference only, but the `runtime`
+# pixi env is CUDA-only (tensorflow build=cuda*, platform linux-64+cuda), so it will
+# not install on a CPU box (FAILED_SETUP: missing __cuda) -- it needs a GPU present
+# just to install. A10G is cheap here and proven available. Needs us-west-2 for PACE.
+name: mindthegap-eval-region
+
+resources:
+  infra: aws/us-west-2
+  accelerators: A10G:1
+  memory: 32+
+  use_spot: false
+  autostop:
+    idle_minutes: 15
+    down: true
+
+envs:
+  # Populated at launch via --env-file .env (see the remote-eval-region task).
+  HF_TOKEN: ""
+  HF_BUCKET: ""
+  EARTHDATA_USERNAME: ""
+  EARTHDATA_PASSWORD: ""
+
+workdir: ./
+
+setup: |
+  curl -fsSL https://pixi.sh/install.sh | bash
+  source ~/.bashrc
+  pixi install -e runtime
+  pixi run -e runtime python -m pip install -q "git+https://github.com/SAFS-Varanasi-Internship/mindthegap.git"
+
+run: |
+  pixi run -e runtime eval-region-workflow

@@ -1,0 +1,36 @@
+# Region-by-region GLOBAL training -- loads one longitude strip at a time, trains
+# the running model, deletes each cache before the next, so the whole globe never
+# sits in cache or RAM at once. Config in region_train.py. Needs us-west-2 for PACE.
+# A10G (proven by the Indo-Pacific run, job 307): 24 GB VRAM, so the gridder sizes
+# SMALLER tiles than L40S -> smaller host batches -> one strip fits the 32 GB box
+# easily (this is the whole point -- the whole-globe run OOM'd, region-by-region does
+# not). Switched off L40S because us-west-2 had no L40S capacity in any AZ.
+name: mindthegap-region-train
+
+resources:
+  infra: aws/us-west-2
+  accelerators: A10G:1
+  memory: 32+
+  # On-demand: short prototype; avoid a spot-capacity pending sit.
+  use_spot: false
+  autostop:
+    idle_minutes: 30
+    down: true
+
+envs:
+  # Populated at launch via --env-file .env (see the remote-region-train task).
+  HF_TOKEN: ""
+  HF_BUCKET: ""
+  EARTHDATA_USERNAME: ""
+  EARTHDATA_PASSWORD: ""
+
+workdir: ./
+
+setup: |
+  curl -fsSL https://pixi.sh/install.sh | bash
+  source ~/.bashrc
+  pixi install -e runtime
+  pixi run -e runtime python -m pip install -q "git+https://github.com/SAFS-Varanasi-Internship/mindthegap.git"
+
+run: |
+  pixi run -e runtime region-train-workflow

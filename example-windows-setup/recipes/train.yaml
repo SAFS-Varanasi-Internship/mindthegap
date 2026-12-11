@@ -1,15 +1,23 @@
 # Training run: load PACE via Earthdata, train the mindthegap U-Net on a GPU, and
-# checkpoint + bundle to the HF bucket. Starts small (T4) as a validation of the
-# training chain; scale the GPU up (A10G / L40S) for the real whole-IO/year run.
+# checkpoint + bundle to the HF bucket. Currently set up for the whole-globe attempt
+# (L40S), which ran out of host RAM; see the STATUS note in train.py. The
+# Indo-Pacific run that worked (job 307) used an on-demand A10G:1.
 name: mindthegap-train
 
 resources:
   # We only have quota in these regions currently:
   infra: aws/us-west-2
-  # GPUs in order of increasing cost: T4, A10G, L40S, H100. T4 for the small region.
-  accelerators: T4:1
-  # T4 spot is available in us-west-2 and cheap; the Arabian Sea year fits in T4 RAM.
-  use_spot: true
+  # GPUs in order of increasing cost: T4, A10G, L40S, H100. L40S for the GLOBAL run:
+  # ~4x the Indo-Pacific in pixels, so a faster GPU keeps full convergence to ~13h
+  # (cheaper total than A10G at this size). Data is cached to local disk first, so
+  # no S3 token expiry.
+  accelerators: L40S:1
+  # Extra host RAM: the big region streams, but building/rechunking the lazy channel
+  # graph for ~750x1600 needs headroom (g4dn.2xlarge = T4 + 32 GB). Bump if it OOMs.
+  memory: 32+
+  # On-demand for this multi-hour run (avoid a spot preemption/pending sit); T4 spot
+  # was cheaper but flaky. The checkpoint-resume covers a preemption if we switch back.
+  use_spot: false
   # Be a good citizen and tear everything down when idle.
   autostop:
     idle_minutes: 30

@@ -204,14 +204,68 @@ persistence.
 
 --------------------------------------------------------------------------------
 
+## 6. Big regions and the global run (Sep 2026)
+
+Status at the end of summer 2026. Nothing has been run since.
+
+**Streaming straight from S3 hits the token limit.** With `load_data=False`, training
+re-reads PACE chunks from S3 every epoch. Job 306 (T4, Indo-Pacific) ran fine for
+about 3-4 epochs, then crashed at 1h04 with
+`icechunk.StorageError: ... ExpiredToken`. The NASA temporary S3 credential lasts
+about an hour, and `mindthegap.data` fetches it once with
+`earthaccess.get_s3_credentials` and passes it to icechunk as fixed values, so it
+is never renewed. Whether streaming would be fast enough with a renewing token was
+never measured.
+
+**Fix used: cache locally, then train from disk.** Right after `demo_data`, call
+`mtg.cache_locally(ds.chunk({"time": 1, "lat": -1, "lon": -1}), path=...)`. This
+reads the region from S3 once (inside the token window) into a local Zarr, and
+training then streams from local disk.
+
+- Indo-Pacific, `[-45, 30, 20, 180]`, one year (job 307, on-demand A10G): cached
+  once, 6 tiles of 128 x 1600, 192 steps/epoch, about 7.4 min/epoch, 50 epochs,
+  5h12m, SUCCEEDED.
+- Whole globe in one go (`train.py` as currently configured): ran out of host RAM
+  building the whole-globe channel cube, before training. Not usable as is.
+
+**Global run: region by region** (`region_train.py` + `train_one_strip.py` +
+`region_config.py`, job 322, on-demand A10G, about 4h20m, all 8 passes done). The
+`[-70, 70, -180, 180]` band is split into 8 longitude strips. For each of 8 passes,
+for each strip, a fresh subprocess:
+
+1. logs in to Earthdata again (fresh token),
+2. reads that strip from S3 and caches it locally (about 0.2 GB on disk),
+3. loads the running model and the frozen options from `outputs/`,
+4. trains one epoch on that strip,
+5. saves the model and deletes the strip cache.
+
+Only one strip is on disk at a time. Because the cache is deleted after each fit,
+each strip is re-read from S3 once per pass (8 times in total). The first strip
+seeds and freezes the standardization (`mode="train"`); later strips reuse it
+(`mode="test"`). A subprocess per strip is needed: running all 64 fits in one
+process leaked TF memory until the 32 GB host ran out (after about 5 strips).
+
+Outputs in the bucket: `pace_global_region.keras`, `pace_global_region.options.json`,
+`pace_global_region.pass`. `eval_region.py` makes per-strip observed vs gap-filled
+graphs from them (job 324). These were checked visually only; gap-fill skill against
+persistence was not measured.
+
 ## Current file layout (what these changes added)
 
 - `recipes/predict.py`, `recipes/predict.yaml`: CPU prediction smoke test.
-- `recipes/train.py`, `recipes/train.yaml`: PACE training (currently Arabian Sea,
-  one year, `n_temporal_lags=5`, full-region gap-fill graphs) on a T4.
+- `recipes/train.py`, `recipes/train.yaml`: single-region PACE training with
+  `cache_locally` and checkpoint resume. Currently set to the whole-globe config
+  that ran out of host RAM; see the STATUS note in `train.py` for the Indo-Pacific
+  config that worked.
+- `recipes/region_config.py`, `recipes/region_train.py`, `recipes/train_one_strip.py`,
+  `recipes/region_train.yaml`: region-by-region global training (section 6).
+- `recipes/eval_region.py`, `recipes/eval_region.yaml`: per-strip gap-fill graphs
+  for the global model.
+- `recipes/gapfill_graphs.py`, `recipes/gapfill_graphs.yaml`: monthly gap-fill
+  graphs for the Indo-Pacific model (plot only, no training).
 - `pixi.toml`: two-env layout plus the added conda deps (tensorflow, xbatcher,
   earthaccess, scipy, pip, cartopy), the linux-64 + cuda platform, and the
-  predict/train tasks.
+  predict/train/region-train/eval-region/gapfill-graphs tasks.
 - `watch_and_launch.sh` (in the scratchpad, not the repo): the health-poll loop.
 
 ## How to run it
@@ -222,6 +276,8 @@ pixi run -e runtime predict-workflow   # local prediction check
 pixi run remote-predict                # prediction on a CPU VM
 pixi run -e runtime train-workflow     # local train check (fails at the PACE read off-region)
 pixi run remote-train                  # training on a GPU VM (add -y to skip the confirm)
+pixi run remote-region-train           # region-by-region global training (section 6)
+pixi run remote-eval-region            # per-strip gap-fill graphs for the global model
 pixi run sky jobs queue                # job status
 pixi run -e runtime hf buckets ls TroyRusso/varanasi/outputs   # outputs
 ```

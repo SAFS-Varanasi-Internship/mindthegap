@@ -63,6 +63,12 @@ remote-workflow='sky jobs launch recipes/example.yaml --env-file .env'
 remote-predict='sky jobs launch recipes/predict.yaml --env-file .env'
 # Training variant (GPU): load PACE via Earthdata, train, checkpoint + bundle to bucket.
 remote-train='sky jobs launch recipes/train.yaml --env-file .env'
+# Plot-only variant: load the trained model from the bucket, save 12 monthly graphs.
+remote-gapfill-graphs='sky jobs launch recipes/gapfill_graphs.yaml --env-file .env'
+# Prototype: region-by-region training (cache one region, train, delete, next).
+remote-region-train='sky jobs launch recipes/region_train.yaml --env-file .env'
+# Plot-only: evaluate the region-by-region GLOBAL model with per-strip gap-fill graphs (CPU).
+remote-eval-region='sky jobs launch recipes/eval_region.yaml --env-file .env'
 
 # Compute tasks -- run in the runtime env, on the VM or locally with -e runtime.
 [feature.runtime.tasks]
@@ -78,3 +84,12 @@ predict-workflow={ depends-on=['predict', 'sync-outputs'] }
 # Training: run train.py (loads PACE, trains, checkpoints to outputs/), then sync.
 train='python recipes/train.py'
 train-workflow={ depends-on=['train', 'sync-outputs'] }
+# Plot-only: load the trained model + save 12 monthly gap-fill graphs, then sync.
+gapfill-graphs='python recipes/gapfill_graphs.py'
+gapfill-graphs-workflow={ depends-on=['gapfill-graphs', 'sync-outputs'] }
+# Prototype: region-by-region training driver, then sync the model.
+region-train='python recipes/region_train.py'
+region-train-workflow={ depends-on=['region-train', 'sync-outputs'] }
+# Plot-only: per-strip gap-fill graphs for the global model, then sync them.
+eval-region='python recipes/eval_region.py'
+eval-region-workflow={ depends-on=['eval-region', 'sync-outputs'] }

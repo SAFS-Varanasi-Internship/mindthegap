@@ -6,10 +6,18 @@ checkpoints the best model, saves the model bundle, and saves the built-in
 gap-fill graphs for a few held-out days -- all under outputs/, which the
 sync-outputs task pushes to the HF bucket.
 
-Current config: Arabian Sea, one year, with 5 prev + 5 next days of temporal
-context (n_temporal_lags=5), to check whether the tiling/checkerboard artifacts
-persist under the resize-conv model with more temporal context. Judge from the
-gapfill_*.png graphs in the bucket.
+Current config: GLOBAL ocean band [-70, 70, -180, 180], one year, with 4 prev +
+4 next days of temporal context (n_temporal_lags=4). Same setup as the
+Indo-Pacific run (job 307): cache the region to local disk once, then stream +
+tile it and train to convergence. Only the region and the GPU (L40S) differ.
+Judge the fill from the gapfill_*.png graphs.
+
+STATUS (Sep 2026): this whole-globe config did NOT work. It ran out of host RAM
+(~27 GB on a 32 GB L40S box) while building the whole-globe channel cube, before
+training started. The global model was trained with region_train.py instead (one
+longitude strip at a time). The setup that DID work with this script is the
+Indo-Pacific box REGION = [-45.0, 30.0, 20.0, 180.0] on an on-demand A10G
+(job 307: 50 epochs, 5h12m, cached to pace_indopac.zarr).
 """
 from pathlib import Path
 import os          # EDIT (item 2): env + checkpoint path handling for resume
@@ -26,11 +34,12 @@ import mindthegap as mtg
 from mindthegap import viz
 
 SMOKE = False                                    # full training run to convergence
-REGION = "arabian sea"                           # small coastal/dynamic region for the artifact test
+REGION = [-70.0, 70.0, -180.0, 180.0]            # GLOBAL ocean band [lat_min,lat_max,lon_min,lon_max]
 TIME_SLICE = slice("2024-03-01", "2025-03-01")   # one year; PACE is 2024+
-N_TEMPORAL_LAGS = 5                              # 5 days before + 5 after as input channels
+N_TEMPORAL_LAGS = 4                              # 4 days before + 4 after (~8-day window, the ocean-color composite standard)
 RESUME = False   # EDIT (item 2): True resumes from a checkpoint in the bucket; off by default
-EPOCHS = None    # EDIT (item 2): override options.fit.epochs (None = package default); handy for testing
+EPOCHS = None    # full convergence (package default 50 + EarlyStopping), as in job 307
+CACHE = True     # cache the region to local disk once, then train from it (as in job 307)
 
 BUCKET = os.environ.get("HF_BUCKET", "")  # EDIT (item 2)
 
@@ -60,6 +69,18 @@ options = mtg.set_up(smoke_test=SMOKE)
 ds, target, missing_flag, land_flag = mtg.demo_data(
     "pace", region=REGION, time_slice=TIME_SLICE,
 )
+# BIG-REGION FIX: the NASA temporary S3 token expires after ~1 hour, and streaming
+# (load_data=False) re-reads PACE chunks from S3 for the whole run, so a multi-hour
+# run crashes with `icechunk ExpiredToken`. Cache the region to a local Zarr ONCE
+# (inside the token window), then train from local disk -- no S3 during training,
+# no expiry, and faster reads. Rechunk first: the icechunk read returns uneven lon
+# chunks that Zarr rejects.
+if CACHE:
+    ds = mtg.cache_locally(
+        ds.chunk({"time": 1, "lat": -1, "lon": -1}),
+        path="pace_global.zarr",
+    )
+ds.attrs["region_name"] = "global"  # custom boxes carry no name; set it for the bundle
 options.set_up_data_options(
     ds,
     target=target,
@@ -67,7 +88,7 @@ options.set_up_data_options(
     land_flag=land_flag,
     log_target=True,                  # chlorophyll is 0-bounded, so log it
     add_geo=True,                     # spherical x/y/z position channels
-    n_temporal_lags=N_TEMPORAL_LAGS,  # 5 prev + 5 next days of context
+    n_temporal_lags=N_TEMPORAL_LAGS,  # 4 prev + 4 next days of context
 )
 mtg.set_up_train_split_options(ds, options, split_mode="random")
 # apply=True applies the recommendation without the [y/N] prompt (headless VM).
@@ -106,7 +127,7 @@ if RESUME and BUCKET:
 result = mtg.train_model(
     ds,
     options,
-    load_data="auto",
+    load_data=False,  # big region: force streaming (auto can over-eagerly .load() and host-OOM)
     checkpoint_path=str(ckpt_path),
     resume_from=resume_from,       # EDIT (item 2)
     initial_epoch=initial_epoch,   # EDIT (item 2)
@@ -118,7 +139,7 @@ print(result.summary())
 mtg.save_model_bundle(
     result,
     outdir / "pace-unet-bundle",
-    limitations="Arabian Sea, one year, n_temporal_lags=5; research artifact test.",
+    limitations="Global [-70,70,-180,180], one year, n_temporal_lags=4; full-globe run.",
     overwrite=True,
 )
 print("saved checkpoint + bundle under outputs/")
@@ -130,7 +151,7 @@ print("saved checkpoint + bundle under outputs/")
 # spot. This mirrors the 3-Gapfill notebook (prepare_model_data mode="gapfill" ->
 # gapfill_std -> observed-vs-gapfilled plot).
 all_dates = [str(pd.to_datetime(t).date()) for t in ds.time.values]
-mid = all_dates[5:-5]  # skip the lag-edge days (n_temporal_lags=5 has no full lags there)
+mid = all_dates[4:-4]  # skip the lag-edge days (n_temporal_lags=4 has no full lags there)
 step = max(1, len(mid) // 6)
 check_dates = mid[::step][:6]  # ~6 days across the year
 
